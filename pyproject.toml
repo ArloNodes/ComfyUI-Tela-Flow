@@ -1,0 +1,16 @@
+[project]
+name = "comfyui-tela-flow"
+description = "Zero-CLI managed ComfyUI custom nodes for sfumato-ai/tela (MiniMax-H3 audio+video, Ideogram 4.6 dev with Snapback, and native RelayVSR/SeedVR2 2D/3D upscaling)."
+version = "0.1.0"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/ArloNodes/ComfyUI-Tela-Flow"
+
+[tool.comfy]
+PublisherId = "arlonodes"
+DisplayName = "ComfyUI-Tela-Flow"
+Icon = ""
+
