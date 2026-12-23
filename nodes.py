@@ -82,6 +82,7 @@ class TelaFlowEngine:
             "optional": {
                 "text_encoder": (list_comfy_models("text_encoders", extra_head=["auto"]), {"default": "auto"}),
                 "video_vae": (list_comfy_models("vae", extra_head=["auto"]), {"default": "auto"}),
+                "image_vae": (list_comfy_models("vae", extra_head=["auto", "off"]), {"default": "auto"}),
                 "latent_upscaler": (
                     list_comfy_models("latent_upscale_models", extra_head=["off"]),
                     {"default": "off"},
@@ -110,6 +111,7 @@ class TelaFlowEngine:
         port: int,
         text_encoder: str = "auto",
         video_vae: str = "auto",
+        image_vae: str = "auto",
         latent_upscaler: str = "off",
         latent_upscale_split: str = "",
         external_url: str = "",
@@ -139,6 +141,10 @@ class TelaFlowEngine:
         ckpt_path = resolve_comfy_model_path("diffusion_models", checkpoint)
         te_path = resolve_comfy_model_path("text_encoders", text_encoder)
         vae_path = resolve_comfy_model_path("vae", video_vae)
+        if image_vae and image_vae.lower() == "off":
+            img_vae_path = "off"
+        else:
+            img_vae_path = resolve_comfy_model_path("vae", image_vae)
 
         lora_spec = ""
         if lora and lora.lower() != "none":
@@ -157,6 +163,7 @@ class TelaFlowEngine:
             checkpoint=ckpt_path,
             text_encoder=te_path,
             video_vae=vae_path,
+            image_vae=img_vae_path,
             lora_spec=lora_spec,
             quant_dit=quant_dit,
             quant_text=quant_text,
@@ -438,6 +445,112 @@ class TelaFlowVideo:
         return (out_file, images, audio_out, json.dumps(metrics, ensure_ascii=False, indent=2))
 
 
+class TelaFlowImage:
+    """Native high-res image generation & multi-ref editing (MiniMax-H3-Image / P-H3-Image) via Tela."""
+
+    @classmethod
+    def INPUT_TYPES(cls) -> dict[str, Any]:
+        return {
+            "required": {
+                "engine": ("TELA_ENGINE",),
+                "prompt": ("STRING", {"multiline": True, "default": ""}),
+                "size": ("STRING", {"default": "1024x1024"}),
+                "seed": ("INT", {"default": 42, "min": -1, "max": 0xFFFFFFFF}),
+                "steps": ("INT", {"default": 6, "min": 0, "max": 50}),
+                "sampler": (
+                    ["auto", "euler", "lcm", "piflow", "res_multistep", "dpmpp_2m"],
+                    {"default": "euler"},
+                ),
+            },
+            "optional": {
+                "cfg": ("FLOAT", {"default": 0.0, "min": 0.0, "max": 20.0, "step": 0.1}),
+                "shift": ("STRING", {"default": ""}),
+                "ref_image": ("IMAGE",),
+                "refs": ("TELA_REFS",),
+                "prompt_neg": ("STRING", {"multiline": True, "default": ""}),
+                "auto_free_vram": ("BOOLEAN", {"default": False}),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE", "STRING")
+    RETURN_NAMES = ("image", "metrics_json")
+    FUNCTION = "generate"
+    OUTPUT_NODE = True
+    CATEGORY = "TelaFlow"
+
+    def generate(
+        self,
+        engine: dict[str, Any],
+        prompt: str,
+        size: str,
+        seed: int,
+        steps: int,
+        sampler: str,
+        cfg: float = 0.0,
+        shift: str = "",
+        ref_image: Any = None,
+        refs: dict[str, Any] | None = None,
+        prompt_neg: str = "",
+        auto_free_vram: bool = False,
+    ) -> tuple[Any, str]:
+        base = engine.get("server_url", DEFAULT_SERVER_URL).rstrip("/")
+        api_key = engine.get("api_key", "")
+
+        payload: dict[str, Any] = {
+            "prompt": prompt,
+            "size": size.strip(),
+            "seed": int(seed),
+            "response_format": "b64_json",
+        }
+        if steps > 0:
+            payload["steps"] = int(steps)
+        if sampler and sampler != "auto":
+            payload["sampler"] = sampler
+        if cfg > 0.0:
+            payload["cfg"] = float(cfg)
+        if shift.strip():
+            payload["shift"] = shift.strip()
+        if prompt_neg.strip():
+            payload["prompt-neg"] = prompt_neg.strip()
+
+        _apply_refs(payload, refs)
+        endpoint = "/v1/images/generations"
+        if ref_image is not None:
+            payload["image"] = tensor_to_data_uri(ref_image)
+            endpoint = "/v1/images/edits"
+        elif payload.get("refs"):
+            endpoint = "/v1/images/edits"
+
+        t0 = time.perf_counter()
+        resp = json_request(f"{base}{endpoint}", method="POST", payload=payload, api_key=api_key, timeout=600.0)
+        wall_s = round(time.perf_counter() - t0, 2)
+
+        if auto_free_vram:
+            try:
+                SERVER_MANAGER.free_vram(base, api_key=api_key)
+            except Exception:
+                pass
+
+        try:
+            png_bytes = base64.b64decode(resp["data"][0]["b64_json"], validate=True)
+            if not png_bytes:
+                raise ValueError("Empty image")
+        except (KeyError, TypeError, IndexError, ValueError) as exc:
+            raise RuntimeError(f"Invalid Tela image response: {resp.get('error') or 'expected b64_json'}") from exc
+
+        img_tensor = png_bytes_to_tensor(png_bytes)
+        metrics = {
+            "wall_s": wall_s,
+            "endpoint": endpoint,
+            "size": size,
+            "steps": steps,
+            "sampler": sampler,
+            "checkpoint": engine.get("checkpoint_name", engine.get("checkpoint", "")),
+            "vram_budget": engine.get("vram_budget", "auto"),
+        }
+        return (img_tensor, json.dumps(metrics, ensure_ascii=False, indent=2))
+
+
 class TelaFlowIdeogram:
     """Native Ideogram 4.6 dev (12-step T2I & zero-mask Snapback editing) via Tela."""
 
@@ -679,6 +792,7 @@ NODE_CLASS_MAPPINGS = {
     "TelaFlowEngine": TelaFlowEngine,
     "TelaFlowRefs": TelaFlowRefs,
     "TelaFlowVideo": TelaFlowVideo,
+    "TelaFlowImage": TelaFlowImage,
     "TelaFlowIdeogram": TelaFlowIdeogram,
     "TelaFlowUpscale": TelaFlowUpscale,
     "TelaFlowVRAMControl": TelaFlowVRAMControl,
@@ -688,6 +802,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "TelaFlowEngine": "TelaFlow · Engine & Models",
     "TelaFlowRefs": "TelaFlow · Multi-Ref Bundle",
     "TelaFlowVideo": "TelaFlow · Video Generate (H3)",
+    "TelaFlowImage": "TelaFlow · Image Generate (H3 / P-H3)",
     "TelaFlowIdeogram": "TelaFlow · Ideogram 4.6 (Snapback)",
     "TelaFlowUpscale": "TelaFlow · Native 2D/3D Upscale",
     "TelaFlowVRAMControl": "TelaFlow · VRAM & Server Control",

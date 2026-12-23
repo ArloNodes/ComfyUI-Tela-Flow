@@ -148,6 +148,7 @@ class TelaServerManager:
         checkpoint: str,
         text_encoder: str = "",
         video_vae: str = "",
+        image_vae: str = "",
         lora_spec: str = "",
         quant_dit: str = "int8",
         quant_text: str = "int8",
@@ -162,6 +163,7 @@ class TelaServerManager:
             checkpoint,
             text_encoder,
             video_vae,
+            image_vae,
             lora_spec,
             quant_dit,
             quant_text,
@@ -204,6 +206,8 @@ class TelaServerManager:
                 cmd.extend(["--text-encoder", text_encoder])
             if video_vae:
                 cmd.extend(["--video-vae", video_vae])
+            if image_vae:
+                cmd.extend(["--image-vae", image_vae])
             if quant_dit and quant_dit != "auto":
                 cmd.extend(["--quant", f"dit={quant_dit}"])
             if quant_text and quant_text != "auto":
