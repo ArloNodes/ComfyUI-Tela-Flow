@@ -657,8 +657,9 @@ class TelaFlowUpscale:
                 "decode_tensors": ("BOOLEAN", {"default": True}),
             },
             "optional": {
-                "video_path": ("STRING", {"default": ""}),
+                "video": ("VIDEO",),
                 "image": ("IMAGE",),
+                "video_path": ("STRING", {"default": ""}),
                 "upscaler_model": (list_comfy_models("diffusion_models", extra_head=["auto"]), {"default": "auto"}),
                 "upscaler_vae": (list_comfy_models("vae", extra_head=["auto"]), {"default": "auto"}),
                 "output_filename": ("STRING", {"default": ""}),
@@ -679,8 +680,9 @@ class TelaFlowUpscale:
         quant: str,
         vram_budget: str,
         decode_tensors: bool,
-        video_path: str = "",
+        video: Any = None,
         image: Any = None,
+        video_path: str = "",
         upscaler_model: str = "auto",
         upscaler_vae: str = "auto",
         output_filename: str = "",
@@ -699,13 +701,31 @@ class TelaFlowUpscale:
             spec_parts.append(f"vae={resolve_comfy_model_path('vae', upscaler_vae)}")
         upscaler_spec = ":".join(spec_parts)
 
-        is_video = bool(video_path.strip())
+        is_video = video is not None or bool(video_path.strip())
         if not is_video and image is None:
-            raise ValueError("TelaFlowUpscale requires either 'video_path' or 'image' input.")
-        out_path = _resolve_output_file(output_filename, ".mp4" if is_video else ".png")
+            raise ValueError("TelaFlowUpscale requires 'video', 'video_path', or 'image' input.")
+
+        # Auto-align output extension with actual input type (prevents .mp4/.png mismatch)
+        cleaned_out = (output_filename or "").strip()
+        if cleaned_out:
+            p_out = Path(cleaned_out)
+            if is_video and p_out.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+                cleaned_out = str(p_out.with_suffix(".mp4"))
+            elif not is_video and p_out.suffix.lower() in (".mp4", ".mov", ".mkv", ".webm"):
+                cleaned_out = str(p_out.with_suffix(".png"))
+
+        out_path = _resolve_output_file(cleaned_out, ".mp4" if is_video else ".png")
         tmp_input = None
         try:
-            if is_video:
+            if video is not None:
+                src = video.get_stream_source() if hasattr(video, "get_stream_source") else None
+                if isinstance(src, str) and Path(src).is_file():
+                    in_path = str(Path(src).resolve())
+                else:
+                    with tempfile.NamedTemporaryFile(prefix="tela_up_vid_", suffix=".mp4", delete=False) as fp:
+                        tmp_input = in_path = fp.name
+                    video.save_to(in_path)
+            elif video_path.strip():
                 source = Path(video_path.strip()).expanduser().resolve()
                 if not source.is_file():
                     raise FileNotFoundError(f"Video input not found: {source}")
